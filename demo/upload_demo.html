@@ -1,0 +1,253 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Presigned Upload Demo</title>
+  <style>
+    :root {
+      --bg: #f5f7fb;
+      --card: #ffffff;
+      --text: #1b2430;
+      --muted: #5c6b7a;
+      --primary: #0a66c2;
+      --border: #d9e0e8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", Tahoma, sans-serif;
+      background: linear-gradient(120deg, #edf2ff 0%, #f8fafc 60%, #fff7ed 100%);
+      color: var(--text);
+    }
+    .wrap {
+      max-width: 900px;
+      margin: 24px auto;
+      padding: 0 16px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      box-shadow: 0 10px 24px rgba(20, 40, 70, 0.08);
+      margin-bottom: 14px;
+    }
+    h1 { margin: 0 0 10px; font-size: 24px; }
+    p { margin: 4px 0; color: var(--muted); }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+    .field { flex: 1 1 260px; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    input, textarea {
+      width: 100%;
+      padding: 9px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 14px;
+    }
+    textarea { min-height: 72px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    button {
+      border: 0;
+      background: var(--primary);
+      color: white;
+      padding: 10px 12px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-weight: 600;
+    }
+    button.secondary { background: #334155; }
+    pre {
+      margin: 0;
+      background: #0f172a;
+      color: #e2e8f0;
+      border-radius: 10px;
+      padding: 12px;
+      min-height: 220px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.5;
+    }
+    .status { font-weight: 600; color: #0b7a3d; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Presigned Upload Demo</h1>
+      <p>Before use: add <code>127.0.0.1 minio</code> to your hosts file, then open this file via <code>file://</code>.</p>
+      <p class="status" id="status">Ready</p>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <div class="field">
+          <label>API Base URL</label>
+          <input id="apiBase" value="http://localhost:8080" />
+        </div>
+        <div class="field">
+          <label>Fake JWT Payload JSON</label>
+          <input id="payloadJson" value='{"sub":"user-demo"}' />
+        </div>
+      </div>
+      <div class="row">
+        <div class="field">
+          <label>Select File</label>
+          <input id="fileInput" type="file" />
+        </div>
+        <div class="field">
+          <label>Object Key (auto-filled after presign)</label>
+          <input id="objectKey" readonly />
+        </div>
+      </div>
+      <div class="actions">
+        <button id="runAllBtn">Run All</button>
+        <button class="secondary" id="presignBtn">1) Presign</button>
+        <button class="secondary" id="uploadBtn">2) Upload</button>
+        <button class="secondary" id="completeBtn">3) Complete</button>
+        <button class="secondary" id="clearLogBtn">Clear Log</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <pre id="log"></pre>
+    </div>
+  </div>
+
+  <script>
+    const els = {
+      apiBase: document.getElementById("apiBase"),
+      payloadJson: document.getElementById("payloadJson"),
+      fileInput: document.getElementById("fileInput"),
+      objectKey: document.getElementById("objectKey"),
+      log: document.getElementById("log"),
+      status: document.getElementById("status"),
+      runAllBtn: document.getElementById("runAllBtn"),
+      presignBtn: document.getElementById("presignBtn"),
+      uploadBtn: document.getElementById("uploadBtn"),
+      completeBtn: document.getElementById("completeBtn"),
+      clearLogBtn: document.getElementById("clearLogBtn")
+    };
+
+    let uploadUrl = "";
+
+    function log(msg, data) {
+      const line = data === undefined ? msg : `${msg} ${JSON.stringify(data, null, 2)}`;
+      els.log.textContent += `${line}\n`;
+      els.log.scrollTop = els.log.scrollHeight;
+    }
+
+    function setStatus(text, ok = true) {
+      els.status.textContent = text;
+      els.status.style.color = ok ? "#0b7a3d" : "#b91c1c";
+    }
+
+    function makeFakeToken(payloadJson) {
+      const utf8 = new TextEncoder().encode(payloadJson);
+      let binary = "";
+      utf8.forEach((b) => { binary += String.fromCharCode(b); });
+      return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+    }
+
+    function authHeader() {
+      const token = makeFakeToken(els.payloadJson.value.trim());
+      return `Bearer ${token}`;
+    }
+
+    function selectedFile() {
+      const f = els.fileInput.files && els.fileInput.files[0];
+      if (!f) throw new Error("Please select a file first");
+      return f;
+    }
+
+    async function presign() {
+      const file = selectedFile();
+      const body = {
+        filename: file.name,
+        contentType: file.type || "application/octet-stream",
+        size: file.size
+      };
+      log("[presign] request", body);
+
+      const res = await fetch(`${els.apiBase.value.trim()}/api/uploads/presign`, {
+        method: "POST",
+        headers: {
+          "Authorization": authHeader(),
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(body)
+      });
+
+      const json = await res.json();
+      log(`[presign] status=${res.status}`, json);
+      if (!res.ok) throw new Error(json.error || "presign failed");
+
+      uploadUrl = json.uploadUrl;
+      els.objectKey.value = json.objectKey;
+      return json;
+    }
+
+    async function upload() {
+      const file = selectedFile();
+      if (!uploadUrl) throw new Error("Run presign first");
+
+      log("[upload] url", { uploadUrl });
+      const res = await fetch(uploadUrl, {
+        method: "PUT",
+        headers: {
+          "Content-Type": file.type || "application/octet-stream"
+        },
+        body: file
+      });
+
+      const text = await res.text();
+      log(`[upload] status=${res.status}`, text.slice(0, 300));
+      if (!res.ok) throw new Error(`upload failed: ${res.status}`);
+    }
+
+    async function complete() {
+      const objectKey = els.objectKey.value.trim();
+      if (!objectKey) throw new Error("Missing objectKey, run presign first");
+
+      const res = await fetch(`${els.apiBase.value.trim()}/api/uploads/complete`, {
+        method: "POST",
+        headers: {
+          "Authorization": authHeader(),
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ objectKey })
+      });
+
+      const json = await res.json();
+      log(`[complete] status=${res.status}`, json);
+      if (!res.ok) throw new Error(json.error || "complete failed");
+      return json;
+    }
+
+    async function run(fn, name) {
+      try {
+        setStatus(`${name} running...`, true);
+        await fn();
+        setStatus(`${name} success`, true);
+      } catch (err) {
+        setStatus(`${name} failed: ${err.message}`, false);
+        log(`[error] ${name}`, { message: err.message });
+      }
+    }
+
+    els.presignBtn.addEventListener("click", () => run(presign, "Presign"));
+    els.uploadBtn.addEventListener("click", () => run(upload, "Upload"));
+    els.completeBtn.addEventListener("click", () => run(complete, "Complete"));
+    els.runAllBtn.addEventListener("click", () => run(async () => {
+      await presign();
+      await upload();
+      await complete();
+    }, "RunAll"));
+    els.clearLogBtn.addEventListener("click", () => { els.log.textContent = ""; setStatus("Ready", true); });
+
+    log("Demo loaded. Select file and click Run All.");
+  </script>
+</body>
+</html>
